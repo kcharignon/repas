@@ -108,6 +108,8 @@ final readonly class AlexaDialogue
                 $request->hasUnusableQuantity() => AlexaResponse::reply(VoiceReplies::HOW_MANY, $request->isInOpenSession(), null),
                 default => null,
             },
+            // Lire la liste (décision 15) : toujours un cas d'usage, même sans liste nommée (c'est lui qui demande laquelle quand plusieurs sont en cours)
+            AlexaIntent::READ_LIST => null,
             // Consulter : un produit compris, sinon l'exemple
             AlexaIntent::CHECK_ITEM => $request->phrase === null ? AlexaResponse::reply(VoiceReplies::CHECK_EXAMPLE, $request->isInOpenSession(), null) : null,
             // « Oui » à rien : on redemande ce qu'il veut ajouter ; « non » : la réponse à rien, on dit au revoir

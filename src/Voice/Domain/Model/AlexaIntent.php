@@ -19,6 +19,8 @@ enum AlexaIntent: string
     case REMOVE_ITEM = 'RemoveItemIntent';
     /** « est-ce qu'il y a des croquettes dans la liste ? » : le créneau `item` porte la phrase, la réponse est une lecture (décision 12). */
     case CHECK_ITEM = 'CheckItemIntent';
+    /** « lis-moi ma liste », « qu'est-ce qu'il y a dans ma liste » : tout ce qu'il reste à acheter ; le créneau facultatif `list` nomme la liste (décision 15). */
+    case READ_LIST = 'ReadListIntent';
     /** « planifie le repas hachis parmentier » : le créneau `recipe` porte la recette, `servings` le nombre de personnes dit (décision 13). */
     case ADD_MEAL = 'AddMealIntent';
     /** « enlève le repas hachis parmentier », « retire la recette … pour 2 personnes » : le créneau `recipe` porte la recette, `servings` le nombre de personnes enlevé (décision 12, VOX-306). */

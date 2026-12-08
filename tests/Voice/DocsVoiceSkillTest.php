@@ -72,7 +72,7 @@ class DocsVoiceSkillTest extends KernelTestCase
         $answer = $dialogue->answer(AlexaRequest::fromDecoded($request->toArray()));
 
         // Then : une réponse parlée, ou (un article compris) le cas d'usage qui l'ajoute, le retire ou le cherche dans la liste
-        if (in_array($intent, ['AddItemIntent', 'RemoveItemIntent', 'CheckItemIntent', 'AddMealIntent'], true)) {
+        if (in_array($intent, ['AddItemIntent', 'RemoveItemIntent', 'CheckItemIntent', 'AddMealIntent', 'ReadListIntent'], true)) {
             $this->assertNull($answer, "$intent avec un article est confié à son cas d'usage");
         } else {
             $this->assertInstanceOf(AlexaResponse::class, $answer, $intent);
@@ -391,6 +391,7 @@ class DocsVoiceSkillTest extends KernelTestCase
             'unit' => static fn(AlexaRequest $request): mixed => $request->unit->text ?? $request->phrase,
             'quantity' => static fn(AlexaRequest $request): mixed => $request->quantity,
             'recipe' => static fn(AlexaRequest $request): mixed => $request->recipePhrase,
+            'list' => static fn(AlexaRequest $request): mixed => $request->listPhrase,
             'servings' => static fn(AlexaRequest $request): mixed => $request->servings,
             'kind' => static fn(AlexaRequest $request): mixed => $request->kind?->text,
         ];

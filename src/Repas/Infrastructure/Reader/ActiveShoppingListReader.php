@@ -7,8 +7,10 @@ use Doctrine\ORM\Query\Expr\Join;
 use Repas\Repas\Domain\Model\ActiveListLine;
 use Repas\Repas\Domain\Model\ActiveListMeal;
 use Repas\Repas\Domain\Model\ActiveListParent;
+use Repas\Repas\Domain\Model\ActiveListSection;
 use Repas\Repas\Domain\Model\PartShare;
 use Repas\Repas\Domain\Model\ShoppingListStatus;
+use Repas\Repas\Domain\Service\PurchaseQuantity;
 use Repas\Repas\Infrastructure\Entity\Department;
 use Repas\Repas\Infrastructure\Entity\Ingredient;
 use Repas\Repas\Infrastructure\Entity\Meal;
@@ -17,6 +19,7 @@ use Repas\Repas\Infrastructure\Entity\ShoppingList;
 use Repas\Repas\Infrastructure\Entity\ShoppingListRow;
 use Repas\Repas\Infrastructure\Entity\ShoppingListType;
 use Repas\Repas\Infrastructure\Entity\Unit;
+use Repas\Shared\Domain\Tool\StringTool;
 
 /**
  * Les lectures du contenu des listes de courses EN COURS d'un utilisateur, écrites une seule fois : `ActiveShoppingListLinesPostgreSQLLoader` (lecture)
@@ -78,6 +81,52 @@ final readonly class ActiveShoppingListReader
         usort($found, static fn(array $a, array $b): int => [$a[0], $rank[$a[1]]] <=> [$b[0], $rank[$b[1]]]);
 
         return array_map(static fn(array $entry): ActiveListLine => $entry[2], $found);
+    }
+
+    /**
+     * Ce qu'il reste à acheter dans chacune des listes en cours (ADR 0029 décision 15) : une section par liste, la principale d'abord puis les types dans
+     * l'ordre de leur création, avec ses lignes NON COCHÉES (une ligne cochée est déjà dans le panier), à leur quantité À ACHETER (arrondie au supérieur,
+     * comme l'application) et triées par nom. Une partie d'ingrédient n'est jamais une ligne : la ligne de son parent porte le total. Deux requêtes, quel
+     * que soit le nombre de lignes et de listes ; une liste sans ligne à acheter est rendue, vide.
+     *
+     * @return ?list<ActiveListSection> `null` : l'utilisateur n'a pas de liste en cours
+     */
+    public function sections(string $userId): ?array
+    {
+        $active = $this->activeLists($userId);
+        if ($active === null) {
+            return null;
+        }
+
+        /** @var list<array{listId: string, slug: string, name: string, departmentSlug: string, departmentName: string, quantity: float|int|string, unitSlug: string, unitName: string}> $rows */
+        $rows = $this->entityManager->createQueryBuilder()
+            ->select('r.shoppingListId AS listId', 'r.ingredientSlug AS slug', 'i.name AS name', 'd.slug AS departmentSlug', 'd.name AS departmentName', 'r.quantity AS quantity', 'u.slug AS unitSlug', 'u.name AS unitName')
+            ->from(ShoppingListRow::class, 'r')
+            ->innerJoin(Ingredient::class, 'i', Join::WITH, 'i.slug = r.ingredientSlug')
+            ->innerJoin(Department::class, 'd', Join::WITH, 'd.slug = i.departmentSlug')
+            ->innerJoin(Unit::class, 'u', Join::WITH, 'u.slug = r.unitSlug')
+            ->where('r.shoppingListId IN (:lists)')
+            ->andWhere('r.checked = false')
+            ->setParameter('lists', array_keys($active))
+            ->getQuery()
+            ->getArrayResult();
+
+        $byList = [];
+        foreach ($rows as $row) {
+            $byList[$row['listId']][] = $row;
+        }
+
+        $sections = [];
+        foreach ($active as $listId => $list) {
+            $listRows = $byList[$listId] ?? [];
+            usort($listRows, static fn(array $a, array $b): int => [StringTool::slugify($a['name']), $a['slug']] <=> [StringTool::slugify($b['name']), $b['slug']]);
+            $sections[] = new ActiveListSection($listId, $list['name'], array_map(
+                static fn(array $row): ActiveListLine => new ActiveListLine($row['slug'], $row['name'], $row['departmentSlug'], $row['departmentName'], PurchaseQuantity::roundedUp((float) $row['quantity']), $row['unitSlug'], $row['unitName'], $list['name']),
+                $listRows,
+            ));
+        }
+
+        return $sections;
     }
 
     /**

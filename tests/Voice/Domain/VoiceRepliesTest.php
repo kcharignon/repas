@@ -12,6 +12,7 @@ use Repas\Voice\Domain\Model\ListLine;
 use Repas\Voice\Domain\Model\ParentLine;
 use Repas\Voice\Domain\Model\RemovedLine;
 use Repas\Voice\Domain\Model\SpokenDialogueState;
+use Repas\Voice\Domain\Model\SpokenListSection;
 use Repas\Voice\Domain\Exception\SpokenMealFailure;
 use Repas\Voice\Domain\Model\VoiceReplies;
 
@@ -1132,5 +1133,71 @@ class VoiceRepliesTest extends TestCase
             $this->assertStringNotContainsStringIgnoringCase('autre chose', $answer);
             $this->assertDoesNotMatchRegularExpression('/(?<![\p{L}])(vous|votre|vos)(?![\p{L}])/u', mb_strtolower($answer), $answer);
         }
+    }
+
+    // ———————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
+    // Lire la liste à voix haute (ADR 0029 décision 15)
+    // ———————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
+
+    public function testTheListQuestionNumbersEveryChoiceInItsOwnSentence(): void
+    {
+        // Given
+        $state = SpokenDialogueState::chooseList([new DialogueOption('main', 'ta liste'), new DialogueOption('l-1', 'boucherie'), new DialogueOption('all', 'toutes les listes')]);
+
+        // Then : la question, puis une phrase courte par choix, « toutes » en dernier
+        $this->assertSame('Quelle liste ? Option 1, ta liste. Option 2, boucherie. Option 3, toutes les listes.', VoiceReplies::question($state));
+        $this->assertSame("Je n'ai pas compris. Quelle liste ? Option 1, ta liste. Option 2, boucherie. Option 3, toutes les listes.", VoiceReplies::notUnderstood($state));
+        $this->assertSame('Laquelle ? Option 1, ta liste. Option 2, boucherie. Option 3, toutes les listes.', VoiceReplies::whichAgain($state));
+        foreach ($this->sentences(VoiceReplies::question($state)) as $sentence) {
+            $this->assertLessThanOrEqual(15, str_word_count($sentence), $sentence);
+        }
+    }
+
+    public function testTheContentsOfAListAreReadWithTheirQuantitiesAndUnits(): void
+    {
+        // Given : un produit seul, des unités, une autre unité
+        $section = new SpokenListSection('main-id', null, [
+            new ListLine('Pain', 'Boulangerie', 1.0, 'unite', 'unité'),
+            new ListLine('Tomate', 'Fruit & légume', 3.0, 'unite', 'unité'),
+            new ListLine('Pâtes', 'Épicerie', 2.0, 'paquet', 'paquet'),
+            new ListLine('Huile', 'Épicerie', 1.0, 'litre', 'litre'),
+            new ListLine('Ail', 'Fruit & légume', 1.5, 'kilo', 'kilo'),
+        ]);
+
+        // Then : « pain » (une seule unité ne se dit pas), « 3 tomates », « 2 paquets de pâtes », « 1 litre d'huile », « 1,5 kilo d'ail »
+        $this->assertSame("Dans ta liste : pain, 3 tomates, 2 paquets de pâtes, 1 litre d'huile et 1,5 kilo d'ail.", VoiceReplies::listContents([$section], all: false));
+    }
+
+    public function testEachListWithSomethingToBuyHasItsSentenceAndTheEmptyOnesAreSkipped(): void
+    {
+        // Given
+        $main = new SpokenListSection('main-id', null, [new ListLine('Pain', 'Boulangerie', 1.0, 'unite', 'unité')]);
+        $empty = new SpokenListSection('l-1', 'marché', []);
+        $butcher = new SpokenListSection('l-2', 'boucherie', [new ListLine('Lardon', 'Viande', 2.0, 'unite', 'unité')]);
+
+        // Then
+        $this->assertSame('Dans ta liste : pain. Dans la liste boucherie : 2 lardons.', VoiceReplies::listContents([$main, $empty, $butcher], all: true));
+        $this->assertSame("Il n'y a rien à acheter dans la liste marché.", VoiceReplies::listContents([$empty], all: false));
+        $this->assertSame("Il n'y a rien à acheter dans tes listes.", VoiceReplies::listContents([new SpokenListSection('a', null, []), $empty], all: true));
+    }
+
+    public function testALongListStopsAfterThirtyProductsAndCountsTheRest(): void
+    {
+        // Given : 31 produits, puis 40
+        $make = static fn(int $count): SpokenListSection => new SpokenListSection('a', null, array_map(static fn(int $i): ListLine => new ListLine("produit $i", 'Divers', 1.0, 'unite', 'unité'), range(1, $count)));
+
+        // Then : un seul reste se dit « Et 1 autre. », plusieurs « Et N autres. »
+        $this->assertStringEndsWith('produit 30. Et 1 autre.', VoiceReplies::listContents([$make(31)], all: false));
+        $this->assertStringEndsWith('Et 10 autres.', VoiceReplies::listContents([$make(40)], all: false));
+        $this->assertStringEndsNotWith('autre.', VoiceReplies::listContents([$make(30)], all: false));
+    }
+
+    public function testANameReadAloudIsCleanedLikeEveryOtherSpokenName(): void
+    {
+        // Given : un nom de liste et un produit avec des caractères de contrôle et un « & »
+        $section = new SpokenListSection('l-1', "bou\u{0007}cherie", [new ListLine("fruit & légume\u{0007}", 'Divers', 1.0, 'unite', 'unité')]);
+
+        // Then
+        $this->assertSame('Dans la liste bou cherie : fruit et légume.', VoiceReplies::listContents([$section], all: false));
     }
 }

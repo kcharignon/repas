@@ -14,11 +14,13 @@ use Repas\Repas\Application\Command\RemoveSpokenMeal\RemoveSpokenMealCommand;
 use Repas\Repas\Application\OpenHostService\ActiveListLineLookupCommandOHS;
 use Repas\Repas\Application\OpenHostService\ActiveListLineLookupQueryOHS;
 use Repas\Repas\Application\OpenHostService\ActiveListMealLookupCommandOHS;
+use Repas\Repas\Application\OpenHostService\ActiveListSectionsQueryOHS;
 use Repas\Repas\Application\OpenHostService\IngredientCreationCommandOHS;
 use Repas\Repas\Application\OpenHostService\IngredientPhraseCommandOHS;
 use Repas\Repas\Application\OpenHostService\MealPlanCommandOHS;
 use Repas\Repas\Application\OpenHostService\RecipePhraseCommandOHS;
 use Repas\Repas\Application\OpenHostService\ShoppingListItemCommandOHS;
+use Repas\Repas\Domain\Model\ActiveListSection;
 use Repas\Repas\Domain\Model\AddedItem as RepasAddedItem;
 use Repas\Repas\Domain\Model\RemovedItem as RepasRemovedItem;
 use Repas\Repas\Domain\Model\Department;
@@ -45,6 +47,7 @@ use Repas\Tests\Helper\InMemoryRepository\SpokenRecipePhraseChoiceInMemoryReposi
 use Repas\Tests\Helper\InMemoryRepository\UnitInMemoryRepository;
 use Repas\Voice\Application\Port\IngredientCreationCommandPort;
 use Repas\Voice\Application\Port\IngredientResolutionCommandPort;
+use Repas\Voice\Application\Port\ListContentsQueryPort;
 use Repas\Voice\Application\Port\ListLineLookupCommandPort;
 use Repas\Voice\Application\Port\ListLineLookupQueryPort;
 use Repas\Voice\Application\Port\ListMealLookupCommandPort;
@@ -66,6 +69,7 @@ use Repas\Voice\Domain\Model\SpokenMealLookupResult;
 use Repas\Voice\Domain\Model\SpokenRecipeResolution;
 use Repas\Voice\Infrastructure\Acl\IngredientCreationCommandAdapter;
 use Repas\Voice\Infrastructure\Acl\IngredientResolutionCommandAdapter;
+use Repas\Voice\Infrastructure\Acl\ListContentsQueryAdapter;
 use Repas\Voice\Infrastructure\Acl\ListLineLookupCommandAdapter;
 use Repas\Voice\Infrastructure\Acl\ListLineLookupQueryAdapter;
 use Repas\Voice\Infrastructure\Acl\ListMealLookupCommandAdapter;
@@ -107,6 +111,12 @@ final class RepasForVoice
 
     private bool $activeList = false;
     private bool $sentList = false;
+
+    /** @var ?list<ActiveListSection> les listes en cours que lit « lis-moi ma liste » (`null` : aucune liste en cours) */
+    private ?array $sections = null;
+
+    /** @var list<string> les utilisateurs dont les listes ont été lues par `listContentsPort()`, dans l'ordre */
+    public array $listsRead = [];
 
     /** @var list<\Repas\Repas\Domain\Model\ActiveListLine> */
     private array $lines = [];
@@ -521,6 +531,41 @@ final class RepasForVoice
                 ($this->record)($userId, $phrase);
 
                 return $this->real->find($userId, $phrase);
+            }
+        };
+    }
+
+    /**
+     * Les listes en cours que lit « lis-moi ma liste » (ADR 0029 décision 15) : la liste principale d'abord, puis celles des types ; aucune section :
+     * pas de liste en cours.
+     */
+    public function listSections(ActiveListSection ...$sections): self
+    {
+        $this->sections = $sections === [] ? null : array_values($sections);
+
+        return $this;
+    }
+
+    /** Le port de lecture de ce qu'il reste à acheter, côté lecture : la vraie chaîne sur le Loader en mémoire des listes programmées par `listSections()`. */
+    public function listContentsPort(): ListContentsQueryPort
+    {
+        $real = new ListContentsQueryAdapter(new ActiveListSectionsQueryOHS(new ActiveShoppingListLinesInMemoryLoader(null, $this->sentList, $this->sections)));
+        $record = function (string $userId): void {
+            $this->listsRead[] = $userId;
+        };
+
+        return new class($real, $record) implements ListContentsQueryPort {
+            public function __construct(
+                private readonly ListContentsQueryPort $real,
+                private readonly \Closure $record,
+            ) {
+            }
+
+            public function sections(string $userId): \Repas\Voice\Domain\Model\SpokenListContents
+            {
+                ($this->record)($userId);
+
+                return $this->real->sections($userId);
             }
         };
     }
