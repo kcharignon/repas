@@ -12,6 +12,7 @@ use Repas\Voice\Domain\Model\SlotValue;
 use Repas\Voice\Domain\Model\SpokenAnswer;
 use Repas\Voice\Domain\Model\SpokenAnswerKind;
 use Repas\Voice\Domain\Model\SpokenDialogueState;
+use Repas\Voice\Domain\Model\SpokenListChoice;
 
 /**
  * Comprend la réponse de l'utilisateur à la question de l'étape du dialogue en cours (ADR 0029 décision 11, VOX-303). Pur : la requête, l'état
@@ -29,6 +30,7 @@ use Repas\Voice\Domain\Model\SpokenDialogueState;
  * | `unit`       | l'unité, de la même façon                                                                                              |
  * | `confirm`    | « oui » = créer ; « non » = on abandonne                                                                                |
  * | `choose` (repas) | un rang ; un nom de recette proche dit en entier ; « une recette »/« un produit » ; « oui » = la proposition s'il n'y en a qu'une, le produit s'il n'y en a aucune ; « non » = on abandonne ; « planifie le repas … » = nouvelle demande de repas |
+ * | `list`       | un rang (« option 2 », « la deuxième », « le dernier ») ; le nom d'une liste (« boucherie », « la liste marché ») ; « ma liste », « la principale » ; « toutes » ; « non » = on abandonne ; « oui » = « laquelle ? » ; jamais de nouvelle demande (ADR 0029 décision 15) |
  * | `servings`   | un nombre (« 6 », « six personnes », « pour six ») = le nouveau total ; « non », « rien », « ne change rien » = on ne change rien |
  * | `choose` (retrait proposé, produit ou repas, VOX-306) | un rang ; un nom proche d'une proposition ; « un repas » (côté produits) ou « un produit » (côté repas) = l'autre recherche, une fois ; « non » = on abandonne ; « oui » = la proposition s'il n'y en a qu'une, l'autre recherche s'il n'y en a aucune ; jamais de création |
  *
@@ -64,6 +66,15 @@ final readonly class SpokenAnswerInterpreter
 
     private const array STOP_WORDS = ['de', 'du', 'des', 'd', 'l', 'la', 'le', 'les', 'un', 'une', 'a', 'au', 'aux'];
 
+    /** Les mots d'une demande de liste (« lis la liste de courses en cours ») qui ne font pas partie du nom d'une liste. */
+    private const array LIST_REQUEST_WORDS = ['liste', 'listes', 'ma', 'ta', 'mes', 'tes', 'courses', 'cours', 'en', 'lis', 'lire', 'moi', 'svp', 'stp'];
+
+    /** « Toutes », « tout » : toutes les listes. */
+    private const array ALL_WORDS = ['toutes', 'toute', 'tout', 'tous'];
+
+    /** « Les deux », « les trois » : accompagnent « toutes » sans changer ce qu'il dit. */
+    private const array COUNT_WORDS = ['deux', 'trois', 'quatre', 'cinq', 'six', 'sept', 'huit', 'neuf', 'dix', 'onze'];
+
     /** Les mots qui accompagnent un rang dit seul (« le premier », « numéro trois ») sans le changer. */
     private const array RANK_ARTICLES = ['le', 'la', 'les', 'l', 'numero', 'option', 'choix'];
 
@@ -93,7 +104,7 @@ final readonly class SpokenAnswerInterpreter
         if ($intent === AlexaIntent::HELP || $intent === AlexaIntent::LIST_CHOICES) {
             return SpokenAnswer::of(match ($state->step) {
                 DialogueStep::DEPARTMENT, DialogueStep::UNIT => SpokenAnswerKind::LIST_CHOICES,
-                DialogueStep::CHOOSE, DialogueStep::CONFIRM, DialogueStep::SERVINGS => SpokenAnswerKind::REPEAT,
+                DialogueStep::CHOOSE, DialogueStep::CONFIRM, DialogueStep::SERVINGS, DialogueStep::LIST => SpokenAnswerKind::REPEAT,
             });
         }
 
@@ -105,6 +116,7 @@ final readonly class SpokenAnswerInterpreter
                 default => $this->interpretChoice($request, $intent, $state),
             },
             DialogueStep::SERVINGS => $this->interpretServings($request, $intent),
+            DialogueStep::LIST => $this->interpretListChoice($request, $intent, $state->options),
             DialogueStep::DEPARTMENT => $this->interpretCatalogue($request, $intent, $request->department, $catalogue, true),
             DialogueStep::UNIT => $this->interpretCatalogue($request, $intent, $request->unit, $catalogue, false),
             DialogueStep::CONFIRM => match ($intent) {
@@ -262,6 +274,102 @@ final readonly class SpokenAnswerInterpreter
             AlexaIntent::CHECK_ITEM => SpokenAnswer::newCheck($request->phrase),
             default => SpokenAnswer::of(SpokenAnswerKind::UNCLEAR),
         };
+    }
+
+    /**
+     * « Quelle liste ? » (ADR 0029 décision 15) : on répond par un rang (« option 2 », « la deuxième » : les listes, puis « toutes les listes » en dernier,
+     * numérotées comme Alexa les a dites), par le nom d'une liste, par « ma liste » ou « la principale » (la liste principale), ou par « toutes ». « Non »
+     * abandonne ; « oui » ne dit pas laquelle. Une lecture ne démarre jamais autre chose : une nouvelle demande dite ici n'est pas comprise (on redemande, puis
+     * on abandonne).
+     *
+     * @param list<DialogueOption> $options
+     */
+    private function interpretListChoice(AlexaRequest $request, ?AlexaIntent $intent, array $options): SpokenAnswer
+    {
+        $count = count($options);
+
+        // « Deux » nu, qu'Amazon a rangé dans un autre créneau que `rank` : c'est tout de même le deuxième choix
+        $number = $this->numberAsRank($request, $count);
+        if ($number !== null) {
+            return SpokenAnswer::pickOption($options[$number - 1]);
+        }
+
+        switch ($intent) {
+            case AlexaIntent::CHOOSE_OPTION:
+                $rank = $this->rankOf($request->rank);
+                $rank = $rank === self::LAST_RANK ? $count : $rank;
+
+                return $rank !== null && $rank >= 1 && $rank <= $count ? SpokenAnswer::pickOption($options[$rank - 1]) : SpokenAnswer::of(SpokenAnswerKind::UNCLEAR);
+            case AlexaIntent::NO:
+                return SpokenAnswer::of(SpokenAnswerKind::ABANDON);
+            case AlexaIntent::YES:
+                return SpokenAnswer::of(SpokenAnswerKind::WHICH_ONE);
+            default:
+                $option = $this->listNamed($request->heardTexts(), $options, bareMeansMain: true);
+
+                return $option !== null ? SpokenAnswer::pickOption($option) : SpokenAnswer::of(SpokenAnswerKind::UNCLEAR);
+        }
+    }
+
+    /**
+     * La liste que l'un des textes entendus nomme (ADR 0029 décision 15) : « boucherie », « la liste boucherie », « ma liste » ou « la principale » (la liste
+     * principale), « toutes » ou « toutes les listes ». Les mots d'une demande de liste (« liste », « ma », « courses »…) ne comptent pas dans le nom : « lis la
+     * liste boucherie » nomme « boucherie ». `null` si aucun texte ne nomme une liste, ou si deux textes en nomment deux différentes.
+     *
+     * @param list<string> $texts
+     * @param list<DialogueOption> $options les listes offertes, puis « toutes les listes »
+     * @param bool $bareMeansMain « ma liste », « la liste » dits seuls désignent la liste principale (une réponse à « quelle liste ? ») ; sinon (une demande
+     *        « lis ma liste de courses ») ils ne disent pas laquelle
+     */
+    public function listNamed(array $texts, array $options, bool $bareMeansMain = false): ?DialogueOption
+    {
+        $found = null;
+        foreach ($texts as $text) {
+            $option = $this->listNamedBy($text, $options, $bareMeansMain);
+            if ($option === null) {
+                continue;
+            }
+            if ($found !== null && $found->slug !== $option->slug) {
+                // Deux textes, deux listes différentes : même doute
+                return null;
+            }
+            $found = $option;
+        }
+
+        return $found;
+    }
+
+    /**
+     * @param list<DialogueOption> $options
+     */
+    private function listNamedBy(string $text, array $options, bool $bareMeansMain): ?DialogueOption
+    {
+        $words = array_values(array_filter($this->words($text), static fn(string $word): bool => !in_array($word, self::LIST_REQUEST_WORDS, true)));
+        $bySlug = static function (string $slug) use ($options): ?DialogueOption {
+            foreach ($options as $option) {
+                if ($option->slug === $slug) {
+                    return $option;
+                }
+            }
+
+            return null;
+        };
+
+        if ($words === []) {
+            // « Ma liste », « la liste » : la principale, seulement quand c'est la réponse à la question
+            return $bareMeansMain ? $bySlug(SpokenListChoice::MAIN) : null;
+        }
+        if (array_intersect($words, self::ALL_WORDS) !== [] && array_diff($words, self::ALL_WORDS, self::COUNT_WORDS) === []) {
+            return $bySlug(SpokenListChoice::ALL);
+        }
+        if (array_diff($words, ['principale', 'principal']) === []) {
+            return $bySlug(SpokenListChoice::MAIN);
+        }
+
+        // Le nom d'une liste d'un type : seulement les listes qui en ont un
+        $named = array_values(array_filter($options, static fn(DialogueOption $option): bool => $option->slug !== SpokenListChoice::MAIN && $option->slug !== SpokenListChoice::ALL));
+
+        return $this->matchOption([implode(' ', $words)], $named);
     }
 
     /**

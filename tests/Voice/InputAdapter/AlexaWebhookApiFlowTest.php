@@ -3141,4 +3141,182 @@ class AlexaWebhookApiFlowTest extends DatabaseTestCase
         $this->assertSame(2, (int) $this->connection()->fetchOne('SELECT COUNT(*) FROM meal WHERE recipe = ?', [$recipe->getId()]));
         $this->assertSame($rowsBefore, $this->rowCount('shopping_list_row'));
     }
+
+    // ———————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
+    // Lire la liste à voix haute (ADR 0029 décision 15)
+    // ———————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
+
+    private function sessionStaysOpen(): bool
+    {
+        return $this->jsonBody()['response']['shouldEndSession'] === false;
+    }
+
+    /**
+     * Un compte lié avec du pain dans sa liste principale et du lardon dans la liste de son type « Boucherie » : deux listes en cours.
+     */
+    private function userWithMainAndButcherLists(): User
+    {
+        $user = $this->linkedUser();
+        $bacon = new IngredientBuilder()->isDicedBacon()->withCreator($user, true)->build();
+        $this->persister->saveIngredient($bacon);
+        $this->savedBread($user);
+        $this->savedListType($user, 'Boucherie', [$bacon->getDepartment()->getSlug()]);
+        $this->savedActiveList($user);
+        $this->say(AlexaTestRequest::addItem('du lardon'));
+        $this->say(AlexaTestRequest::addItem('du pain'));
+
+        return $user;
+    }
+
+    public function testReadingTheListOfAnAccountWithASingleListReadsItAndClosesTheSession(): void
+    {
+        // Given : du pain dans l'unique liste
+        $user = $this->linkedUser();
+        $this->savedBread($user);
+        $this->savedActiveList($user);
+        $this->say(AlexaTestRequest::addItem('du pain'));
+
+        // When : « Alexa, demande à Jarvis de me lire ma liste »
+        $this->say(AlexaTestRequest::intent('ReadListIntent'));
+
+        // Then : lue sans rien demander, séance fermée, aucun état
+        $this->assertSame(200, $this->statusCode());
+        $this->assertStringStartsWith('Dans ta liste : ', $this->speech());
+        $this->assertStringContainsString('pain', $this->speech());
+        $this->assertFalse($this->sessionStaysOpen());
+        $this->assertSame([], $this->attributes());
+    }
+
+    public function testReadingTheListWithSeveralListsAsksWhichOneThenReadsTheAnswer(): void
+    {
+        // Given : la liste principale et celle de la Boucherie
+        $this->userWithMainAndButcherLists();
+
+        // When : « lis-moi ma liste »
+        $this->say(AlexaTestRequest::intent('ReadListIntent'));
+
+        // Then : Alexa demande laquelle, la séance reste ouverte avec l'état et son reprompt
+        $this->assertSame('Quelle liste ? Option 1, ta liste. Option 2, boucherie. Option 3, toutes les listes.', $this->speech());
+        $this->assertTrue($this->sessionStaysOpen());
+        $this->assertSame('list', $this->attributes()['dialogue']['step']);
+        $this->assertSame($this->speech(), $this->jsonBody()['response']['reprompt']['outputSpeech']['text']);
+
+        // When : « option 2 »
+        $this->converse(AlexaTestRequest::chooseOption('option 2', '2'), $this->attributes());
+
+        // Then : la liste boucherie est lue, séance fermée, plus d'état
+        $this->assertStringStartsWith('Dans la liste boucherie : ', $this->speech());
+        $this->assertStringContainsString('lardon', $this->speech());
+        $this->assertStringNotContainsString('pain', $this->speech());
+        $this->assertFalse($this->sessionStaysOpen());
+        $this->assertSame([], $this->attributes());
+    }
+
+    public function testAnswerAllReadsEveryListInProgress(): void
+    {
+        // Given
+        $this->userWithMainAndButcherLists();
+        $this->say(AlexaTestRequest::intent('ReadListIntent'));
+        $attributes = $this->attributes();
+
+        // When : « toutes »
+        $this->converse(AlexaTestRequest::chooseOption('option 3', '3'), $attributes);
+
+        // Then : une phrase par liste
+        $this->assertMatchesRegularExpression('/^Dans ta liste : .*pain.* Dans la liste boucherie : .*lardon/', $this->speech());
+    }
+
+    public function testNamingTheListInTheRequestReadsItWithoutAskingWhich(): void
+    {
+        // Given
+        $this->userWithMainAndButcherLists();
+
+        // When : « lis la liste boucherie »
+        $this->say(AlexaTestRequest::intent('ReadListIntent')->withSlot('list', 'boucherie'));
+
+        // Then
+        $this->assertStringStartsWith('Dans la liste boucherie : ', $this->speech());
+        $this->assertFalse($this->sessionStaysOpen());
+        $this->assertSame([], $this->attributes());
+    }
+
+    public function testSayingNoToWhichListAbandonsWithoutReadingAnything(): void
+    {
+        // Given
+        $this->userWithMainAndButcherLists();
+        $this->say(AlexaTestRequest::intent('ReadListIntent'));
+
+        // When
+        $this->converse(AlexaTestRequest::no(), $this->attributes());
+
+        // Then
+        $this->assertSame("D'accord, je ne lis rien.", $this->speech());
+        $this->assertFalse($this->sessionStaysOpen());
+    }
+
+    public function testReadingTheListWithoutAnyListSaysSoAndCreatesNothing(): void
+    {
+        // Given : un compte lié sans aucune liste
+        $this->linkedUser();
+
+        // When
+        $this->say(AlexaTestRequest::intent('ReadListIntent'));
+
+        // Then : une lecture n'écrit rien
+        $this->assertSame("Tu n'as pas de liste en cours.", $this->speech());
+        $this->assertSame(0, $this->rowCount('shopping_list'));
+    }
+
+    public function testReadingTheListAlreadySentToTheDriveSaysSoAndChangesNothing(): void
+    {
+        // Given : la seule liste est partie au drive
+        $user = $this->linkedUser();
+        $this->savedBread($user);
+        $this->savedActiveList($user);
+        $this->say(AlexaTestRequest::addItem('du pain'));
+        $this->connection()->executeStatement("UPDATE shopping_list SET status = 'SENT'");
+
+        // When
+        $this->say(AlexaTestRequest::intent('ReadListIntent'));
+
+        // Then
+        $this->assertSame('Ta liste est déjà partie au drive.', $this->speech());
+        $this->assertSame(1, (int) $this->connection()->fetchOne("SELECT COUNT(*) FROM shopping_list WHERE status = 'SENT'"));
+    }
+
+    public function testACheckedLineIsNotReadBecauseItIsAlreadyInTheBasket(): void
+    {
+        // Given : du pain et du lait dans la liste, le lait est coché
+        $user = $this->linkedUser();
+        $this->savedBread($user);
+        $milk = new IngredientBuilder()->isMilk()->withCreator($user, true)->build();
+        $this->persister->saveIngredient($milk);
+        $this->savedActiveList($user);
+        $this->say(AlexaTestRequest::addItem('du pain'));
+        $this->say(AlexaTestRequest::addItem('du lait'));
+        $this->connection()->executeStatement('UPDATE shopping_list_row SET checked = true WHERE ingredient = ?', [$milk->getSlug()]);
+
+        // When
+        $this->say(AlexaTestRequest::intent('ReadListIntent'));
+
+        // Then
+        $this->assertStringContainsString('pain', $this->speech());
+        $this->assertStringNotContainsString('lait', $this->speech());
+    }
+
+    public function testANewRequestSaidInTheMiddleOfTheQuestionWritesNothing(): void
+    {
+        // Given : « quelle liste ? » en cours
+        $this->userWithMainAndButcherLists();
+        $this->say(AlexaTestRequest::intent('ReadListIntent'));
+        $attributes = $this->attributes();
+        $rowsBefore = $this->rowCount('shopping_list_row');
+
+        // When : « ajoute du pain » au lieu de répondre
+        $this->converse(AlexaTestRequest::addItem('du pain'), $attributes);
+
+        // Then : pas comprise, redemandée, rien n'est ajouté
+        $this->assertStringStartsWith("Je n'ai pas compris. Quelle liste ?", $this->speech());
+        $this->assertSame($rowsBefore, $this->rowCount('shopping_list_row'));
+    }
 }

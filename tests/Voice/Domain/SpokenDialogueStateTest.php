@@ -616,4 +616,67 @@ class SpokenDialogueStateTest extends TestCase
         // Une phrase d'origine de cent caractères tient
         $this->assertSame(str_repeat('a', 100), SpokenDialogueState::fromArray([...$base, 'target' => 'meal', 'originalPhrase' => str_repeat('a', 100)])?->originalPhrase);
     }
+
+    // ———————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
+    // « Quelle liste ? » (ADR 0029 décision 15)
+    // ———————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
+
+    /**
+     * @return list<DialogueOption>
+     */
+    private static function listOptions(): array
+    {
+        return [new DialogueOption('main', 'ta liste'), new DialogueOption('l-1', 'boucherie'), new DialogueOption('all', 'toutes les listes')];
+    }
+
+    public function testTheListQuestionSurvivesTheTripThroughTheSessionAttributes(): void
+    {
+        // Given
+        $state = SpokenDialogueState::chooseList(self::listOptions(), 'boucherie');
+
+        // When : JSON aller-retour, comme le fait Alexa
+        $back = SpokenDialogueState::fromArray(json_decode(json_encode($state->toArray(), JSON_THROW_ON_ERROR), true));
+
+        // Then
+        $this->assertEquals($state, $back);
+        $this->assertTrue($back?->isListChoice());
+        $this->assertSame(DialogueStep::LIST, $back->step);
+    }
+
+    public function testTheListQuestionKeepsUpToTwelveOptionsAndNeverTheOddOnes(): void
+    {
+        // Given : dix listes de types, la principale et « toutes » : 12 choix, le plafond d'une question à choix
+        $options = [new DialogueOption('main', 'ta liste')];
+        for ($i = 1; $i <= 10; ++$i) {
+            $options[] = new DialogueOption("l-$i", "liste $i");
+        }
+        $options[] = new DialogueOption('all', 'toutes les listes');
+
+        // When
+        $state = SpokenDialogueState::chooseList($options);
+
+        // Then
+        $this->assertCount(12, $state->options);
+        $this->assertTrue(SpokenDialogueState::fromArray($state->toArray())?->isListChoice() ?? false);
+    }
+
+    public function testAForgedListQuestionIsRefused(): void
+    {
+        // Given : un état « liste » à une seule proposition, ou qui prétend retirer ou planifier un repas
+        $one = SpokenDialogueState::chooseList([new DialogueOption('main', 'ta liste')])->toArray();
+        $removing = SpokenDialogueState::chooseList(self::listOptions())->toArray();
+        $removing['action'] = 'remove';
+        $planning = SpokenDialogueState::chooseList(self::listOptions())->toArray();
+        $planning['target'] = 'meal';
+
+        // Then : jamais cru, et l'état n'est alors pas utilisé
+        $this->assertNull(SpokenDialogueState::fromArray($one));
+        $this->assertNull(SpokenDialogueState::fromArray($removing));
+        $this->assertNull(SpokenDialogueState::fromArray($planning));
+    }
+
+    public function testAnOrdinaryStateIsNotAListQuestion(): void
+    {
+        $this->assertFalse(SpokenDialogueState::choose('x', [new DialogueOption('s', 'n')], 'x')->isListChoice());
+    }
 }

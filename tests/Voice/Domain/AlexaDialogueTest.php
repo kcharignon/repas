@@ -234,7 +234,13 @@ class AlexaDialogueTest extends TestCase
             // When
             $answer = $this->dialogue->answer($this->read(AlexaTestRequest::intent($intent->value)));
 
-            // Then : AddItemIntent sans phrase est redemandé, les autres ont leur réponse
+            // Then : AddItemIntent sans phrase est redemandé, les autres ont leur réponse ; lire la liste (décision 15) est TOUJOURS laissé au cas d'usage,
+            // qui lit les listes en cours et demande laquelle quand il y en a plusieurs
+            if ($intent === AlexaIntent::READ_LIST) {
+                $this->assertNull($answer, $intent->value);
+
+                continue;
+            }
             $this->assertInstanceOf(AlexaResponse::class, $answer, $intent->value);
         }
     }

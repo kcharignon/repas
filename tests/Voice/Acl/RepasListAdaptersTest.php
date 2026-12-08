@@ -6,6 +6,8 @@ use PHPUnit\Framework\TestCase;
 use Repas\Repas\Application\Command\AddSpokenIngredient\AddSpokenIngredientCommand;
 use Repas\Repas\Application\Command\RemoveSpokenIngredient\RemoveSpokenIngredientCommand;
 use Repas\Repas\Domain\Exception\ShoppingListException;
+use Repas\Repas\Domain\Model\ActiveListLine;
+use Repas\Repas\Domain\Model\ActiveListSection;
 use Repas\Repas\Domain\Service\SpokenIngredientRanker;
 use Repas\Tests\Helper\RepasForVoice;
 use Repas\Voice\Domain\Model\AddedItem;
@@ -219,5 +221,41 @@ class RepasListAdaptersTest extends TestCase
 
         // When / Then
         $this->assertEquals(SpokenMealLookupResult::found($hachis), $this->repas->mealLookupPort()->find('user-1', 'hachis'));
+    }
+
+    public function testTheListsInProgressAreGivenAsSectionsWithTheirLinesToBuy(): void
+    {
+        // Given : la liste principale et celle d'un type
+        $this->repas->listSections(
+            new ActiveListSection('main-id', null, [new ActiveListLine('pain', 'Pain', 'boulangerie', 'Boulangerie', 2.0, 'paquet', 'paquet')]),
+            new ActiveListSection('l1', 'boucherie', [new ActiveListLine('lardon', 'Lardon', 'viande', 'Viande', 1.0, 'unite', 'unité', 'boucherie')]),
+        );
+
+        // When
+        $contents = $this->repas->listContentsPort()->sections('user-1');
+
+        // Then : Voice ne reçoit que ses types, jamais ceux de Repas
+        $this->assertTrue($contents->hasList);
+        $this->assertFalse($contents->listSent);
+        $this->assertSame(['main-id', 'l1'], array_map(static fn($section): string => $section->id, $contents->sections));
+        $this->assertSame([true, false], array_map(static fn($section): bool => $section->isMain(), $contents->sections));
+        $this->assertSame('Pain', $contents->sections[0]->lines[0]->name);
+        $this->assertSame(2.0, $contents->sections[0]->lines[0]->quantity);
+        $this->assertSame('boucherie', $contents->sections[1]->lines[0]->listName);
+        $this->assertSame(['user-1'], $this->repas->listsRead);
+    }
+
+    public function testWithoutAListInProgressTheContentsSaySoOrThatTheListWasSent(): void
+    {
+        // When / Then : aucune liste
+        $none = $this->repas->listContentsPort()->sections('user-1');
+        $this->assertFalse($none->hasList);
+        $this->assertFalse($none->listSent);
+
+        // When / Then : la seule liste est partie au drive
+        $this->repas->hasSentList();
+        $sent = $this->repas->listContentsPort()->sections('user-1');
+        $this->assertFalse($sent->hasList);
+        $this->assertTrue($sent->listSent);
     }
 }

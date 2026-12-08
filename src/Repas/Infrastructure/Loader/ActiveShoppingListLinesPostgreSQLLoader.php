@@ -21,6 +21,11 @@ final readonly class ActiveShoppingListLinesPostgreSQLLoader implements ActiveSh
         return $this->reader->lines($userId);
     }
 
+    public function sections(string $userId): ?array
+    {
+        return $this->reader->sections($userId);
+    }
+
     public function hasSentList(string $userId): bool
     {
         return $this->reader->hasSentList($userId);

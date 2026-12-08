@@ -11,6 +11,7 @@ use Repas\Repas\Domain\Model\ShoppingListStatus;
 use Repas\Repas\Domain\Model\ShoppingListType;
 use Repas\Repas\Domain\Model\ActiveListLine;
 use Repas\Repas\Domain\Model\ActiveListParent;
+use Repas\Repas\Domain\Model\ActiveListSection;
 use Repas\Tests\Helper\Builder\DepartmentBuilder;
 use Repas\Tests\Helper\Builder\IngredientBuilder;
 use Repas\Tests\Helper\Builder\ShoppingListBuilder;
@@ -288,6 +289,148 @@ class ActiveShoppingListLinesPostgreSQLLoaderTest extends DatabaseTestCase
         $one = $withParts(1);
         $this->assertSame(3, $one);
         $this->assertSame($one, $withParts(5));
+    }
+
+    public function testItHasNoSectionWhenTheUserHasNoActiveList(): void
+    {
+        // Given : une liste envoyée au drive seulement
+        $user = $this->savedUser();
+        $egg = $this->savedIngredient($user, new IngredientBuilder()->isEgg());
+        $this->shoppingLists->save(new ShoppingListBuilder()->withOwner($user)->addIngredient($egg)->withStatus(ShoppingListStatus::SENT)->build());
+        $this->entityManager->clear();
+
+        // When / Then
+        $this->assertNull($this->loader->sections($user->getId()));
+    }
+
+    public function testTheSectionsAreTheActiveListsTheMainOneFirstWithOnlyTheLinesStillToBuy(): void
+    {
+        // Given : le lait est coché (déjà dans le panier) dans la liste principale ; la Boucherie a un œuf à acheter
+        $user = $this->savedUser();
+        $egg = $this->savedIngredient($user, new IngredientBuilder()->isEgg());
+        $milk = $this->savedIngredient($user, new IngredientBuilder()->isMilk());
+        $this->persister->saveShoppingListType(ShoppingListType::create('butcher-type', $user->getId(), 'Boucherie', new \DateTimeImmutable('2026-10-31 10:00:00')));
+        $main = new ShoppingListBuilder()->withOwner($user)->withId('list-main')->addIngredient($egg)->addIngredient($milk)->build();
+        $main->findRow($milk->getSlug())?->tick(new \DateTimeImmutable('2026-12-08 10:00:00'));
+        $butcher = new ShoppingListBuilder()->withOwner($user)->withId('list-butcher')->withListTypeId('butcher-type')->withName('Boucherie du coin')->addIngredient($egg)->build();
+        $this->shoppingLists->save($butcher);
+        $this->shoppingLists->save($main);
+        $this->entityManager->clear();
+
+        // When
+        $sections = $this->loader->sections($user->getId()) ?? [];
+
+        // Then : la principale (sans nom) puis la Boucherie, qui porte le nom donné par l'utilisateur
+        $this->assertSame([['list-main', null], ['list-butcher', 'Boucherie du coin']], array_map(static fn(ActiveListSection $section): array => [$section->id, $section->name], $sections));
+        $this->assertSame([$egg->getSlug()], array_map(static fn(ActiveListLine $line): string => $line->slug, $sections[0]->lines), 'le lait coché n\'est plus à acheter');
+        $this->assertSame([null], array_map(static fn(ActiveListLine $line): ?string => $line->listName, $sections[0]->lines));
+        $this->assertSame(['Boucherie du coin'], array_map(static fn(ActiveListLine $line): ?string => $line->listName, $sections[1]->lines));
+    }
+
+    public function testASectionWhoseEveryLineIsCheckedIsStillReturnedEmpty(): void
+    {
+        // Given : tout est coché : « il n'y a rien à acheter » n'est pas « tu n'as pas de liste »
+        $user = $this->savedUser();
+        $egg = $this->savedIngredient($user, new IngredientBuilder()->isEgg());
+        $list = new ShoppingListBuilder()->withOwner($user)->withId('list-main')->addIngredient($egg)->build();
+        $list->findRow($egg->getSlug())?->tick(new \DateTimeImmutable('2026-12-08 10:00:00'));
+        $this->shoppingLists->save($list);
+        $this->entityManager->clear();
+
+        // When
+        $sections = $this->loader->sections($user->getId());
+
+        // Then
+        $this->assertCount(1, $sections ?? []);
+        $this->assertSame([], $sections[0]->lines);
+    }
+
+    public function testTheQuantityIsReadRoundedUpLikeTheApplicationShowsIt(): void
+    {
+        // Given : 0,4 plaquette de beurre : une unité d'achat ne se coupe pas
+        $user = $this->savedUser();
+        $milk = $this->savedIngredient($user, new IngredientBuilder()->isMilk());
+        $list = new ShoppingListBuilder()->withOwner($user)->addIngredient($milk)->build();
+        $this->shoppingLists->save($list);
+        $this->entityManager->getConnection()->executeStatement('UPDATE shopping_list_row SET quantity = 0.4 WHERE shopping_list = ?', [$list->getId()]);
+        $this->entityManager->clear();
+
+        // When / Then
+        $this->assertSame([1.0], array_map(static fn(ActiveListLine $line): float => $line->quantity, ($this->loader->sections($user->getId()) ?? [])[0]->lines));
+    }
+
+    public function testAPartOfAnIngredientIsNeverALineOfASection(): void
+    {
+        // Given : 5 œufs dont 2 jaunes : la ligne des œufs porte le total, le jaune n'est pas une ligne
+        $user = $this->savedUser();
+        $egg = $this->savedIngredient($user, new IngredientBuilder()->isEgg());
+        $yolk = $this->savedIngredient($user, new IngredientBuilder()->isEgg()->withName("Jaune d'œuf")->withSlug('jaune')->withParent($egg->getSlug(), 1.0));
+        $list = new ShoppingListBuilder()->withOwner($user)->addIngredient($egg)->build();
+        $list->addRow($egg->getSlug(), 'unite', 2);
+        $list->addPart($yolk->getSlug(), $egg->getSlug(), 'unite', 2.0, 2.0);
+        $this->shoppingLists->save($list);
+        $this->entityManager->clear();
+
+        // When
+        $lines = ($this->loader->sections($user->getId()) ?? [])[0]->lines;
+
+        // Then
+        $this->assertSame([$egg->getSlug()], array_map(static fn(ActiveListLine $line): string => $line->slug, $lines));
+        $this->assertSame(5.0, $lines[0]->quantity);
+    }
+
+    public function testTheLinesOfASectionAreSortedByName(): void
+    {
+        // Given : lait et œuf
+        $user = $this->savedUser();
+        $milk = $this->savedIngredient($user, new IngredientBuilder()->isMilk());
+        $egg = $this->savedIngredient($user, new IngredientBuilder()->isEgg());
+        $this->shoppingLists->save(new ShoppingListBuilder()->withOwner($user)->addIngredient($milk)->addIngredient($egg)->build());
+        $this->entityManager->clear();
+
+        // When
+        $names = array_map(static fn(ActiveListLine $line): string => $line->name, ($this->loader->sections($user->getId()) ?? [])[0]->lines);
+
+        // Then
+        $sorted = $names;
+        sort($sorted);
+        $this->assertSame($sorted, $names);
+    }
+
+    public function testOnlyTheListsOfTheUserAreInTheSections(): void
+    {
+        // Given
+        $user = $this->savedUser();
+        $other = $this->savedUser();
+        $egg = $this->savedIngredient($other, new IngredientBuilder()->isEgg());
+        $this->shoppingLists->save(new ShoppingListBuilder()->withOwner($other)->addIngredient($egg)->build());
+        $this->entityManager->clear();
+
+        // When / Then
+        $this->assertNull($this->loader->sections($user->getId()));
+        $this->assertCount(1, $this->loader->sections($other->getId()) ?? []);
+    }
+
+    public function testTheNumberOfQueriesOfTheSectionsDoesNotDependOnTheNumberOfListsNorLines(): void
+    {
+        // Given : trois listes en cours
+        $user = $this->savedUser();
+        $counter = static::getContainer()->get(QueryCounter::class);
+        $egg = $this->savedIngredient($user, new IngredientBuilder()->isEgg());
+        $milk = $this->savedIngredient($user, new IngredientBuilder()->isMilk());
+        foreach (['a', 'b'] as $letter) {
+            $this->persister->saveShoppingListType(ShoppingListType::create("type-$letter", $user->getId(), "Type $letter", new \DateTimeImmutable('2026-10-31 10:00:00')));
+            $this->shoppingLists->save(new ShoppingListBuilder()->withOwner($user)->withId("list-$letter")->withListTypeId("type-$letter")->addIngredient($egg)->addIngredient($milk)->build());
+        }
+        $this->shoppingLists->save(new ShoppingListBuilder()->withOwner($user)->withId('list-main')->addIngredient($egg)->build());
+        $this->entityManager->clear();
+        $counter->reset();
+
+        // When
+        $this->assertCount(3, $this->loader->sections($user->getId()) ?? []);
+
+        // Then : les listes puis les lignes de toutes, deux requêtes
+        $this->assertSame(2, $counter->count());
     }
 
     public function testItSaysWhetherTheUserHasAListSentToTheDriveInOneQuery(): void

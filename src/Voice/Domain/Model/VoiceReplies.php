@@ -83,6 +83,25 @@ final class VoiceReplies
     /** La liste principale, dite dans une énumération de listes. */
     public const string MAIN_LIST = 'ta liste';
 
+    /** Lire la liste (ADR 0029 décision 15) : plusieurs listes sont en cours, laquelle lire ? Les choix sont numérotés comme toute question à choix. */
+    public const string WHICH_LIST = 'Quelle liste ?';
+    /** Le dernier choix de « quelle liste ? » : tout lire. */
+    public const string ALL_LISTS = 'toutes les listes';
+    /** Lire la liste : « Dans ta liste : pain, 2 paquets de pâtes et 3 tomates. » (X : où, Y : ce qu'il reste à acheter). Une énumération : la seule phrase sans limite de mots. */
+    public const string LIST_CONTENTS = 'Dans %s : %s.';
+    /** Lire la liste : la lecture s'arrête après `MAX_READ_LINES` produits, le reste se compte seulement. */
+    public const string AND_MORE = 'Et %d autres.';
+    public const string AND_ONE_MORE = 'Et 1 autre.';
+    /** Lire la liste : rien à acheter (X : « ta liste », « la liste boucherie » ou « tes listes »). */
+    public const string NOTHING_TO_BUY = "Il n'y a rien à acheter dans %s.";
+    /** « Non » à « quelle liste ? ». */
+    public const string DECLINED_LIST = "D'accord, je ne lis rien.";
+    /** La liste choisie n'est plus en cours (elle a été envoyée ou terminée entre la question et la réponse). */
+    public const string LIST_GONE = 'Je ne retrouve plus cette liste.';
+
+    /** Lire la liste : au-delà de ce nombre de produits, Alexa dit combien il en reste sans les lire (une lecture se suit, pas une liste de deux cents lignes). */
+    private const int MAX_READ_LINES = 30;
+
     /** « Enlève » dit sans produit : on ne pose pas de question ouverte (la réponse brève « du pain » serait comprise comme un ajout), on donne l'exemple. */
     public const string REMOVE_EXAMPLE = 'Dis par exemple : enlève du pain.';
     /** « Est-ce qu'il y a » dit sans produit : même règle. */
@@ -412,6 +431,7 @@ final class VoiceReplies
                 default => self::choose('', self::namesOf($state->options), self::exitLabels($state)),
             },
             DialogueStep::SERVINGS => self::mealAlreadyPlanned($state->name, $state->plannedServings ?? 1),
+            DialogueStep::LIST => self::choose(self::WHICH_LIST, self::namesOf($state->options), [], yesNoWhenAlone: false),
             DialogueStep::DEPARTMENT => self::ASK_DEPARTMENT,
             DialogueStep::UNIT => self::ASK_UNIT,
             DialogueStep::CONFIRM => sprintf(
@@ -456,6 +476,9 @@ final class VoiceReplies
     {
         if ($state->isTieBreak()) {
             return self::tieQuestion($state->options);
+        }
+        if ($state->isListChoice()) {
+            return self::choose(self::WHICH_ONE_FEMININE, self::namesOf($state->options), [], yesNoWhenAlone: false);
         }
 
         // Une recette ou un repas : « laquelle ? » ; un produit : « lequel ? »
@@ -781,6 +804,69 @@ final class VoiceReplies
         return $line->unitSubstituted
             ? sprintf(self::REMOVED_LEFT_IN_UNIT, self::pluralize(self::speakable($line->unitName)), $left)
             : sprintf(self::REMOVED_LEFT, $left);
+    }
+
+    /**
+     * Lire la liste (ADR 0029 décision 15) : ce qu'il reste à acheter, une phrase par liste qui a quelque chose, « Dans ta liste : pain, 2 paquets de pâtes et
+     * 3 tomates. Dans la liste boucherie : lardon. ». Une énumération, comme `choices()` : elle n'a pas de limite de mots, on l'écoute pour s'en servir ; elle
+     * s'arrête pourtant après trente produits (`Et 12 autres.`). Sans rien à acheter : « Il n'y a rien à acheter dans ta liste. ».
+     *
+     * @param non-empty-list<SpokenListSection> $sections les listes lues
+     * @param bool $all toutes les listes en cours sont lues (« toutes les listes ») : le rien à acheter se dit pour elles toutes
+     */
+    public static function listContents(array $sections, bool $all): string
+    {
+        $withLines = array_values(array_filter($sections, static fn(SpokenListSection $section): bool => $section->lines !== []));
+        if ($withLines === []) {
+            return sprintf(self::NOTHING_TO_BUY, $all && count($sections) > 1 ? 'tes listes' : self::listLabel($sections[0]));
+        }
+
+        $room = self::MAX_READ_LINES;
+        $left = 0;
+        $sentences = [];
+        foreach ($withLines as $section) {
+            $shown = array_slice($section->lines, 0, $room);
+            $room -= count($shown);
+            $left += count($section->lines) - count($shown);
+            if ($shown !== []) {
+                $sentences[] = sprintf(self::LIST_CONTENTS, self::listLabel($section), self::joinAnd(array_map(self::readLine(...), $shown)));
+            }
+        }
+        if ($left > 0) {
+            $sentences[] = $left === 1 ? self::AND_ONE_MORE : sprintf(self::AND_MORE, $left);
+        }
+
+        return implode(' ', $sentences);
+    }
+
+    /** La liste, dite : « ta liste » pour la principale, « la liste boucherie » pour celle d'un type. */
+    private static function listLabel(SpokenListSection $section): string
+    {
+        return $section->name === null ? self::MAIN_LIST : 'la liste ' . self::speakable($section->name);
+    }
+
+    /** Une ligne à lire : « pain » (une unité), « 3 tomates » (des unités), « 2 paquets de pâtes » (une autre unité, toujours dite). */
+    private static function readLine(ListLine $line): string
+    {
+        $name = self::speakable($line->name);
+        $count = self::number($line->quantity);
+        if ($line->isCount()) {
+            return abs($line->quantity - 1.0) < 0.0001 ? $name : $count . ' ' . ($line->quantity >= 2 ? self::pluralize($name) : $name);
+        }
+
+        return $count . ' ' . self::unitWord($line->unitName, $line->quantity) . ' ' . self::of($name);
+    }
+
+    /**
+     * « a », « a et b », « a, b et c ».
+     *
+     * @param list<string> $parts
+     */
+    private static function joinAnd(array $parts): string
+    {
+        $last = array_pop($parts);
+
+        return $parts === [] ? (string) $last : implode(', ', $parts) . ' et ' . $last;
     }
 
     /** Sans liste active : celle qui est partie au drive se dit à part (« Ta liste est déjà partie au drive. »), sinon « Tu n'as pas de liste en cours. ». */

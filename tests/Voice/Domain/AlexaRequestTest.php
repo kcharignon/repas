@@ -657,4 +657,27 @@ class AlexaRequestTest extends TestCase
         $this->assertFalse($request->servingsHeard);
         $this->assertNull($request->kind);
     }
+
+    public function testTheListSlotIsReadAsTextAndHeard(): void
+    {
+        // Given : « lis la liste boucherie »
+        $request = AlexaRequest::fromDecoded(AlexaTestRequest::intent('ReadListIntent')->withSlot('list', 'boucherie')->toArray());
+
+        // Then
+        $this->assertSame(AlexaIntent::READ_LIST, $request->intent());
+        $this->assertSame('boucherie', $request->listPhrase);
+        $this->assertContains('boucherie', $request->heardTexts());
+    }
+
+    public function testAnEmptyListSlotIsNoListPhraseAndOnlyAnIntentRequestReadsIt(): void
+    {
+        // Given
+        $empty = AlexaRequest::fromDecoded(AlexaTestRequest::intent('ReadListIntent')->toArray());
+        $body = AlexaTestRequest::launch()->toArray();
+        $body['request']['intent'] = ['name' => 'ReadListIntent', 'slots' => ['list' => ['value' => 'boucherie']]];
+
+        // Then
+        $this->assertNull($empty->listPhrase);
+        $this->assertNull(AlexaRequest::fromDecoded($body)->listPhrase, 'un lancement ne lit aucun créneau');
+    }
 }

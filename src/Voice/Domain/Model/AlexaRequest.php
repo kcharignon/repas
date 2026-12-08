@@ -6,7 +6,7 @@ use Repas\Voice\Domain\Service\SpokenUnits;
 
 /**
  * Ce que le webhook retient d'une requête d'Alexa DÉJÀ VÉRIFIÉE (ADR 0029, `AlexaRequestVerifier`) : son type, l'intention et ses
- * créneaux (`item`, `recipe`, `rank`, `department`, `unit`, `kind` : le texte dit et l'identifiant de la valeur rapprochée ; `quantity` et `servings` : un entier de 1 à 99, lu d'abord dans l'identifiant du type `QUANTITY`), l'état du dialogue de la séance
+ * créneaux (`item`, `recipe`, `list`, `rank`, `department`, `unit`, `kind` : le texte dit et l'identifiant de la valeur rapprochée ; `quantity` et `servings` : un entier de 1 à 99, lu d'abord dans l'identifiant du type `QUANTITY`), l'état du dialogue de la séance
  * (`session.attributes.dialogue`, décision 11), la langue, si c'est la première requête de la séance, le jeton d'accès de la liaison de
  * compte et l'identifiant d'utilisateur Alexa. Rien d'autre : le reste du corps n'est jamais lu, gardé, ni journalisé (il contient la
  * voix transcrite).
@@ -42,6 +42,8 @@ final readonly class AlexaRequest
         public ?string $phrase,
         /** La recette dite (créneau `recipe` d'`AddMealIntent`, ADR 0029 décision 13), nettoyée comme `phrase`. */
         public ?string $recipePhrase,
+        /** La liste dite (créneau `list` de `ReadListIntent`, ADR 0029 décision 15), nettoyée comme `phrase` : « boucherie » dans « lis la liste boucherie ». */
+        public ?string $listPhrase,
         public ?SlotValue $rank,
         public ?SlotValue $department,
         public ?SlotValue $unit,
@@ -86,6 +88,7 @@ final readonly class AlexaRequest
             intentName: $intentName,
             phrase: $phrase,
             recipePhrase: $isIntent ? self::cleanPhrase(self::stringAt($data, ['request', 'intent', 'slots', 'recipe', 'value'])) : null,
+            listPhrase: $isIntent ? self::cleanPhrase(self::stringAt($data, ['request', 'intent', 'slots', 'list', 'value'])) : null,
             rank: $isIntent ? SlotValue::fromDecoded(self::valueAt($data, ['request', 'intent', 'slots', 'rank'])) : null,
             department: $isIntent ? SlotValue::fromDecoded(self::valueAt($data, ['request', 'intent', 'slots', 'department'])) : null,
             unit: $unit,
@@ -165,7 +168,7 @@ final readonly class AlexaRequest
      */
     public function heardTexts(): array
     {
-        $texts = array_filter([$this->phrase, $this->recipePhrase, $this->department?->text, $this->unit?->text, $this->rank?->text, $this->kind?->text], static fn(?string $text): bool => $text !== null);
+        $texts = array_filter([$this->phrase, $this->recipePhrase, $this->listPhrase, $this->department?->text, $this->unit?->text, $this->rank?->text, $this->kind?->text], static fn(?string $text): bool => $text !== null);
 
         return array_values(array_unique($texts));
     }

@@ -309,6 +309,49 @@ function checkItemSamples() {
   return samples;
 }
 
+// Lire la liste (décision 15 de l'ADR 0029) : « lis-moi ma liste », « donne-moi tout ce qui est sur la liste en cours », « qu'est-ce qu'il y a dans la liste
+// boucherie ». Sans créneau, le back lit ce qu'il reste à acheter (et demande laquelle quand plusieurs listes sont en cours) ; le créneau facultatif `list`
+// (AMAZON.SearchQuery, comme `recipe`) nomme la liste d'un type. Écrit sans trait d'union ni apostrophe collée (« qu'est ce qu'il y a »).
+const READ_STARTERS = ['lis', 'lis moi', 'lis nous', 'donne moi', 'dis moi'];
+const READ_OBJECTS = [
+  'ma liste', 'la liste', 'ma liste de courses', 'la liste de courses', 'ma liste en cours', 'la liste en cours', 'mes courses', 'toute ma liste', 'toute la liste',
+  'tout ce qu\'il y a dans ma liste', 'tout ce qu\'il y a dans la liste', 'tout ce qu\'il y a sur ma liste', 'tout ce qu\'il y a sur la liste',
+  'tout ce qui est dans ma liste', 'tout ce qui est dans la liste', 'tout ce qui est sur ma liste', 'tout ce qui est sur la liste',
+  'tout ce qu\'il y a dans la liste en cours', 'tout ce qui est sur la liste en cours', 'tout ce qui est dans la liste en cours',
+  'ce qu\'il y a dans ma liste', 'ce qu\'il y a dans la liste', 'ce qu\'il y a sur ma liste', 'ce qu\'il y a sur la liste',
+  'ce qui est dans ma liste', 'ce qui est dans la liste', 'ce qui est sur ma liste', 'ce qui est sur la liste',
+  'ce qu\'il reste à acheter', 'ce qu\'il me reste à acheter', 'ce que je dois acheter', 'ce qu\'il faut acheter',
+];
+const READ_QUESTIONS = [
+  'qu\'est ce qu\'il y a dans ma liste', 'qu\'est ce qu\'il y a dans la liste', 'qu\'est ce qu\'il y a sur ma liste', 'qu\'est ce qu\'il y a sur la liste',
+  'qu\'est ce qu\'il y a dans ma liste de courses', 'qu\'est ce qu\'il y a dans la liste de courses', 'qu\'est ce qu\'il y a dans ma liste en cours',
+  'qu\'est ce qu\'il y a dans la liste en cours', 'qu\'est ce qu\'il y a sur la liste en cours', 'qu\'est ce qui est sur la liste', 'qu\'est ce qui est dans la liste',
+  'qu\'est ce qui est sur la liste en cours', 'qu\'est ce qui est dans ma liste', 'qu\'est ce qui est sur ma liste',
+  'qu\'est ce que j\'ai dans ma liste', 'qu\'est ce que j\'ai sur ma liste', 'qu\'est ce que j\'ai dans la liste', 'qu\'est ce que j\'ai à acheter',
+  'qu\'est ce que je dois acheter', 'qu\'est ce qu\'il me faut', 'qu\'est ce qu\'il faut acheter', 'qu\'est ce qu\'il me reste à acheter',
+  'c\'est quoi ma liste', 'c\'est quoi la liste', 'c\'est quoi dans ma liste', 'c\'est quoi dans la liste', 'il y a quoi dans ma liste', 'il y a quoi dans la liste',
+  'il y a quoi sur ma liste', 'il y a quoi sur la liste', 'j\'ai quoi dans ma liste', 'j\'ai quoi à acheter', 'quoi dans ma liste', 'quoi dans la liste',
+];
+const READ_NAMED = [
+  'lis la liste {list}', 'lis moi la liste {list}', 'lis nous la liste {list}', 'donne moi la liste {list}', 'dis moi la liste {list}',
+  'qu\'est ce qu\'il y a dans la liste {list}', 'qu\'est ce qu\'il y a sur la liste {list}', 'qu\'est ce qui est sur la liste {list}',
+  'qu\'est ce qui est dans la liste {list}', 'qu\'est ce que j\'ai dans la liste {list}', 'c\'est quoi la liste {list}', 'il y a quoi dans la liste {list}',
+  'tout ce qu\'il y a dans la liste {list}', 'tout ce qu\'il y a sur la liste {list}', 'tout ce qui est sur la liste {list}', 'tout ce qui est dans la liste {list}',
+  'ce qu\'il y a dans la liste {list}', 'ce qu\'il y a sur la liste {list}', 'ce qui est sur la liste {list}', 'ce qui est dans la liste {list}',
+];
+
+function readListSamples() {
+  const samples = [];
+  for (const starter of READ_STARTERS) {
+    for (const object of READ_OBJECTS) {
+      samples.push(`${starter} ${object}`);
+    }
+  }
+  samples.push(...READ_OBJECTS.filter((object) => object.startsWith('tout ce')), ...READ_QUESTIONS, ...READ_NAMED);
+
+  return [...new Set(samples)];
+}
+
 // Planifier un repas (VOX-305, décision 13 de l'ADR 0029) : le MOT « repas » ou « recette », ou un verbe de planification, annonce une recette ; sans cela,
 // « ajoute … » est un produit (AddItemIntent). Le nombre de personnes se dit en fin de phrase (« pour {servings} personnes »). Après un VERBE DE PLANIFICATION,
 // l'article se dit (« planifie une fondue », essai réel du 2026-10-26 : sans lui Amazon ne comprenait pas) : « un » et « une » y sont des articles, sans risque
@@ -417,6 +460,11 @@ function intents() {
       name: 'CheckItemIntent',
       slots: [{ name: 'item', type: 'INGREDIENT' }],
       samples: checkItemSamples(),
+    },
+    {
+      name: 'ReadListIntent',
+      slots: [{ name: 'list', type: 'AMAZON.SearchQuery' }],
+      samples: readListSamples(),
     },
     {
       name: 'AddMealIntent',

@@ -7,7 +7,8 @@ namespace Repas\Voice\Domain\Model;
  * mis dans `sessionAttributes` et qu'Alexa nous renvoie à la requête suivante. Immuable : chaque étape produit un nouvel état.
  *
  * Étapes (`DialogueStep`) : `choose` (les propositions, « Je le crée ? » sans proposition, ou — ingrédients à départager, `isTieBreak()` — deux ou trois ingrédients avec leur rayon), `department`, `unit`, `confirm`,
- * et `servings` (un repas déjà planifié : combien de personnes ?). L'état garde
+ * `servings` (un repas déjà planifié : combien de personnes ?) et `list` (lire la liste alors que plusieurs sont en cours : quelle liste ? ADR 0029 décision 15 ;
+ * les propositions sont les listes puis « toutes les listes », jusqu'à `MAX_LIST_OPTIONS`). L'état garde
  * la phrase entendue, les propositions, le nom du produit à créer, le rayon et l'unité déjà choisis, et `misses` : le nombre de fois de suite
  * où la réponse n'a pas été comprise DANS CETTE ÉTAPE (il repart à zéro quand l'étape change ; à `MAX_MISSES` le dialogue est abandonné). Il garde
  * aussi la quantité et l'unité DITES au départ (« trois paquets de croquettes ») pour qu'elles s'appliquent à l'article quand le dialogue
@@ -35,6 +36,9 @@ final readonly class SpokenDialogueState
 {
     /** Le nombre de propositions faites à l'utilisateur (trois se disent, quatre se retiennent mal). */
     public const int MAX_OPTIONS = 3;
+
+    /** Les choix de la question « quelle liste ? » : au plus onze listes en cours (la principale et dix types), plus « toutes les listes ». */
+    public const int MAX_LIST_OPTIONS = 12;
 
     /** Deux « je n'ai pas compris » de suite dans la même étape : on abandonne poliment. */
     public const int MAX_MISSES = 2;
@@ -174,6 +178,26 @@ final readonly class SpokenDialogueState
         $original = $originalPhrase !== null && $originalPhrase !== $phrase && mb_strlen($originalPhrase) <= AlexaRequest::MAX_PHRASE_LENGTH ? $originalPhrase : null;
 
         return new self(DialogueStep::CHOOSE, $phrase, array_slice(array_values($options), 0, self::MAX_OPTIONS), $phrase, null, null, 0, 1, null, SpokenAction::REMOVE, SpokenTarget::MEAL, $otherSideTried, $servings, null, $original);
+    }
+
+    /**
+     * Plusieurs listes de courses sont en cours et l'utilisateur veut qu'on lui lise sa liste (ADR 0029 décision 15) : on demande laquelle. Les propositions
+     * sont les listes, puis « toutes les listes » (`SpokenListContents::choices()`). Une lecture : rien n'est écrit, rien n'est retenu.
+     *
+     * @param list<DialogueOption> $options au moins deux
+     * @param ?string $requested la liste que l'utilisateur a dite sans qu'on la reconnaisse (« de courses ») ; gardée pour le journal du dialogue, jamais lue
+     */
+    public static function chooseList(array $options, ?string $requested = null): self
+    {
+        $phrase = $requested !== null && mb_strlen($requested) <= self::MAX_NAME_LENGTH ? $requested : 'liste';
+
+        return new self(DialogueStep::LIST, $phrase, array_slice(array_values($options), 0, self::MAX_LIST_OPTIONS), 'liste', null, null, 0);
+    }
+
+    /** Le dialogue demande quelle liste lire (décision 15). */
+    public function isListChoice(): bool
+    {
+        return $this->step === DialogueStep::LIST;
     }
 
     /** L'utilisateur veut créer le produit : première des deux questions. */
@@ -341,7 +365,7 @@ final readonly class SpokenDialogueState
         $step = is_string($data['step'] ?? null) ? DialogueStep::tryFrom($data['step']) : null;
         $phrase = self::text($data['phrase'] ?? null, AlexaRequest::MAX_PHRASE_LENGTH);
         $name = self::text($data['name'] ?? null, self::MAX_NAME_LENGTH);
-        $options = self::options($data['options'] ?? []);
+        $options = self::options($data['options'] ?? [], $step === DialogueStep::LIST ? self::MAX_LIST_OPTIONS : self::MAX_OPTIONS);
         if ($step === null || $phrase === null || $name === null || $options === null) {
             return null;
         }
@@ -369,6 +393,8 @@ final readonly class SpokenDialogueState
             DialogueStep::UNIT => $options === [] && $department !== null && $target === SpokenTarget::ITEM,
             DialogueStep::CONFIRM => $options === [] && $department !== null && $unit !== null && $target === SpokenTarget::ITEM,
             DialogueStep::SERVINGS => $target === SpokenTarget::MEAL && count($options) === 1 && $plannedServings !== null,
+            // Quelle liste lire : au moins deux listes (sinon il n'y a rien à demander), pour des produits (ni repas, ni retrait)
+            DialogueStep::LIST => $target === SpokenTarget::ITEM && count($options) >= 2,
         };
         if (!$consistent) {
             return null;
@@ -382,7 +408,7 @@ final readonly class SpokenDialogueState
             $phrase,
             $options,
             $name,
-            $step === DialogueStep::DEPARTMENT || $step === DialogueStep::CHOOSE || $step === DialogueStep::SERVINGS ? null : $department,
+            $step === DialogueStep::DEPARTMENT || $step === DialogueStep::CHOOSE || $step === DialogueStep::SERVINGS || $step === DialogueStep::LIST ? null : $department,
             $step === DialogueStep::CONFIRM ? $unit : null,
             $misses,
             $quantity,
@@ -396,7 +422,8 @@ final readonly class SpokenDialogueState
         );
 
         // Un retrait n'a qu'une étape, le choix de ce qu'on retire (un départage de lignes ou des propositions de la liste) : un état « retirer » à une autre étape n'est pas cru
-        return $action === SpokenAction::REMOVE && $step !== DialogueStep::CHOOSE ? null : $state;
+        // (et le choix de la liste à lire ne retire rien, ne retient rien : jamais une action autre qu'un ajout)
+        return ($action === SpokenAction::REMOVE && $step !== DialogueStep::CHOOSE) || ($step === DialogueStep::LIST && $action !== SpokenAction::ADD) ? null : $state;
     }
 
     private static function servings(mixed $value): ?int
@@ -405,11 +432,13 @@ final readonly class SpokenDialogueState
     }
 
     /**
-     * @return ?list<DialogueOption> `null` si la forme est inattendue ou s'il y a plus de `MAX_OPTIONS` propositions
+     * @param int $max le nombre de propositions permis à l'étape (`MAX_OPTIONS`, ou `MAX_LIST_OPTIONS` pour le choix d'une liste)
+     *
+     * @return ?list<DialogueOption> `null` si la forme est inattendue ou s'il y a plus de `$max` propositions
      */
-    private static function options(mixed $raw): ?array
+    private static function options(mixed $raw, int $max = self::MAX_OPTIONS): ?array
     {
-        if (!is_array($raw) || !array_is_list($raw) || count($raw) > self::MAX_OPTIONS) {
+        if (!is_array($raw) || !array_is_list($raw) || count($raw) > $max) {
             return null;
         }
 
